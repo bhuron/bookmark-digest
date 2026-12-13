@@ -117,6 +117,8 @@ backend/src/
     ├── placeholders.js   # Detect .env.example sentinel values
     ├── filePermissions.js # 0600 on secrets (API key, env file, database)
     ├── ftsQuery.js       # Safe FTS5 MATCH expressions
+    ├── byline.js         # Clean publisher bylines and salvage dates
+    ├── contentDedupe.js  # Remove a duplicated trailing article body
     ├── embedImage.js     # Chart embed -> provider's static image
     └── spaRoutes.js      # Paths the SPA fallback must not swallow
 ```
@@ -316,13 +318,48 @@ Services like `articleProcessor`, `epubGenerator`, `kindleService` use the singl
   alone rather than parsed, since a comma inside a data URI is indistinguishable from the separator
 - Once an image is local its remote candidates are removed, so the reader and the EPUB never fetch the
   original again
-- Requests advertise only the formats this sharp build can decode, in preference order, and retry once with
-  a conservative `Accept` when a CDN answers with something unreadable (AVIF decoding is a sharp build
-  option, so it is claimed only where it exists). Anything that is not already JPEG or PNG is re-encoded to
-  JPEG, which keeps the bytes on disk in agreement with the `.jpg` name they are given
+- Requests deliberately do **not** advertise AVIF: a libheif build can parse the container but fail to
+  decode 10-bit AV1, which once left AVIF bytes in files named `.jpg`. The bytes are verified to be JPEG or
+  PNG before being saved, and a CDN answer in an unsupported format is retried once with a conservative
+  `Accept` (JPEG/PNG/GIF) or skipped. Anything that is not already JPEG or PNG is re-encoded to JPEG, which
+  keeps the bytes on disk in agreement with the extension they are given
 - If image download fails, article is still saved (images skipped)
 - Deleting articles removes their recorded image files and prunes directories left empty; every path is validated to stay inside the images directory
 - Trashing keeps image files so the delete stays reversible - only purging removes them
+
+### EPUB Generation
+
+- The EPUB is built by `epubGenerator` with `@lesjoursfr/html-to-epub`; the library's packaging is kept
+  but its metadata and navigation output are replaced by custom templates in
+  `backend/src/services/epub/templates/` (`content.opf.ejs`, `toc.ncx.ejs`, `toc.xhtml.ejs`). This is what
+  adds `dc:description`, one `dc:language` per article language, EPUB Accessibility metadata, an
+  `urn:uuid:` identifier and the correct `font/ttf` media type for embedded fonts
+- Body text is the **variable** Literata 3.103 (SIL OFL 1.1), vendored unmodified in
+  `backend/assets/fonts/literata/` (upright and italic, `opsz` 7–72, `wght` 200–900). The stylesheet lives
+  in `backend/assets/epub/style.css`; it declares `font-weight: 200 900` and `font-optical-sizing: auto` so
+  the reading system selects the optical size, and it is written at `1em` so the font-size setting still
+  applies, with hyphenation at `line-height: 1.45` (`1.5` for Cyrillic). The cover sets
+  `font-variation-settings` explicitly for its 16/24/72 optical sizes. The full OFL text is appended to the
+  generated `style.css` so the licence travels with every book
+- Each chapter is a `<section epub:type="chapter">` carrying the article's own `lang` (the library's global
+  language is only the book's primary language). Chapter openers use a localized kicker, title, byline and
+  date; a title page and a "Sources" back-matter page replace the old per-chapter metadata block. By the time
+  a byline is rendered, `utils/byline.js` has stripped publisher toolbar noise ("Published…", comment counts,
+  "Print this page") and salvaged a date hidden in the byline when the publication metadata omitted it.
+  `utils/contentDedupe.js` removes a repeated trailing article body before images are prepared; SCMP ships a
+  visible server-rendered body plus a hidden React copy, which used to repeat the text and fetch each photo
+  twice (once as JPEG, once as AVIF)
+- Article images are copied through `sharp` before packaging: oversized or mislabelled files are resized,
+  photographic opaque PNGs become JPEG, while diagrams, screenshots (low entropy) and transparent PNGs stay
+  PNG. An existing AVIF (or otherwise unreadable) file is re-fetched once with a JPEG/PNG `Accept` and
+  converted; duplicate CDN variants of the same photo are detected from their normalized source paths and
+  dropped with their captions. `article_images.alt_text` fills missing alt text, and a missing file becomes
+  a localized `.image-missing` placeholder rather than a broken `<img>`
+- The cover keeps the configured artwork and overlays it with Literata typography, a localized date, an
+  article-count badge and the author. The title is wrapped by estimated width, not character count, so
+  Cyrillic and accented titles do not run off the edge
+- Validate a generated file with `java -jar epubcheck.jar <file.epub>`. The Jest integration test in
+  `src/services/__tests__/epubGenerator.test.js` runs the same check when `EPUBCHECK_JAR` is set
 
 ### Search
 Searching is answered by the `articles_fts` FTS5 index via `utils/ftsQuery.js`, which turns input into one
@@ -367,7 +404,7 @@ The browser extension is **fully implemented** in the `/extension` directory.
 - Max article content length: 500K characters (truncated if exceeded)
 - SQLite connection uses WAL mode for better concurrency
 - All dates stored as ISO strings in SQLite, converted to Date objects in JS
-- EPUB library uses `@lesjoursfr/html-to-epub` - EPUB 3.3 compliant, validated with epubcheck
+- EPUB library uses `@lesjoursfr/html-to-epub` - EPUB 3.3 compliant, with custom OPF/NCX/nav templates, embedded Literata, and epubcheck validation
 - Images stored locally in `backend/images/<title-slug>-<url-hash>/` with leading slashes for proper path resolution
 - **JSDOM VirtualConsole** is used to suppress CSS parsing errors from malformed HTML
 
@@ -413,7 +450,7 @@ matching), with the scope maths in `utils/selection.js`.
 - Currently pure unit tests under `src/utils/`; React Testing Library is not installed, so there are no component tests yet
 
 ### Test Status
-- Backend: 11 Jest suites (routes, services, database, config, utils, integration)
+- Backend: 14 Jest suites (routes, services, database, config, utils, integration)
 - Frontend: pure unit tests for `utils/selection.js`, `utils/articleFilters.js` and `utils/apiKey.js`; no component tests yet
 - CI (`.github/workflows/ci.yml`) runs lint + tests on every push and pull request
 

@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf"
+         version="3.0"
+         unique-identifier="BookId"
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:dcterms="http://purl.org/dc/terms/"
+         xml:lang="<%= primaryLanguage || lang || 'en' %>"
+         prefix="ibooks: http://vocabulary.itunes.apple.com/rdf/ibooks/vocabulary-extensions-1.0/ schema: http://schema.org/">
+    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:identifier id="BookId">urn:uuid:<%= uuid %></dc:identifier>
+        <dc:title><%= title %></dc:title>
+        <% (bookLanguages && bookLanguages.length ? bookLanguages : [primaryLanguage || lang || 'en']).forEach(function (language) { %>
+        <dc:language><%= language %></dc:language>
+        <% }); %>
+        <meta property="dcterms:modified"><%= new Date().toISOString().split(".")[0] + "Z" %></meta>
+        <dc:creator id="creator"><%= Array.isArray(author) ? author.join(", ") : author %></dc:creator>
+        <dc:publisher><%= publisher || "Bookmark Digest" %></dc:publisher>
+        <dc:date><%= bookDate %></dc:date>
+        <% if (description) { %>
+        <dc:description><%= description %></dc:description>
+        <% } %>
+        <% (subjects || []).forEach(function (subject) { %>
+        <dc:subject><%= subject %></dc:subject>
+        <% }); %>
+        <% if (rights) { %>
+        <dc:rights><%= rights %></dc:rights>
+        <% } %>
+        <% if (cover) { %>
+        <meta name="cover" content="image_cover"/>
+        <% } %>
+        <meta name="generator" content="Bookmark Digest"/>
+        <% if (fonts && fonts.length) { %>
+        <meta property="ibooks:specified-fonts">true</meta>
+        <% } %>
+        <% (accessibility || []).forEach(function (item) { %>
+        <meta property="schema:<%= item.property %>"><%= item.value %></meta>
+        <% }); %>
+    </metadata>
+    <manifest>
+        <% if (cover) { %>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+        <% } %>
+        <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+        <item id="css" href="style.css" media-type="text/css"/>
+        <% if (cover) { %>
+        <item id="image_cover" href="cover.<%= coverExtension %>" media-type="<%= coverMediaType %>" properties="cover-image"/>
+        <% } %>
+        <% images.forEach(function (image, index) { %>
+        <item id="image_<%= index %>" href="images/<%= image.id %>.<%= image.extension %>" media-type="<%= image.mediaType %>"/>
+        <% }); %>
+        <% fonts.forEach(function (font, index) { %>
+        <item id="font_<%= index %>" href="fonts/<%= font %>" media-type="font/ttf"/>
+        <% }); %>
+        <% content.forEach(function (item, index) { %>
+        <% if (!item.isCover) { %>
+        <item id="content_<%= index %>_<%= item.id %>" href="<%= item.href %>" media-type="application/xhtml+xml"/>
+        <% } %>
+        <% }); %>
+    </manifest>
+    <spine toc="ncx">
+        <% if (cover) { %>
+        <itemref idref="cover"/>
+        <% } %>
+        <% content.forEach(function (item, index) { %>
+        <% if (item.beforeToc && !item.isCover) { %>
+        <itemref idref="content_<%= index %>_<%= item.id %>"/>
+        <% } %>
+        <% }); %>
+        <% if (showToC) { %>
+        <itemref idref="toc"/>
+        <% } %>
+        <% content.forEach(function (item, index) { %>
+        <% if (!item.beforeToc && !item.isCover) { %>
+        <itemref idref="content_<%= index %>_<%= item.id %>"/>
+        <% } %>
+        <% }); %>
+    </spine>
+    <guide>
+        <% if (cover) { %>
+        <reference type="cover" title="<%= labels.cover %>" href="cover.xhtml"/>
+        <% } %>
+        <% if (showToC) { %>
+        <reference type="toc" title="<%= tocTitle %>" href="toc.xhtml"/>
+        <% } %>
+        <reference type="text" title="<%= labels.startOfContent %>" href="<%= startOfContentHref %>"/>
+    </guide>
+</package>

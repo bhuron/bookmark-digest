@@ -101,7 +101,7 @@ export default function EPUB() {
     }
     generateEpubMutation.mutate({
       articleIds: Array.from(selectedArticles),
-      title: epubTitle || `Bookmark Digest - ${new Date().toLocaleDateString()}`
+      title: epubTitle.trim() || undefined
     });
   };
 
@@ -168,6 +168,10 @@ export default function EPUB() {
                 placeholder="My Reading Digest"
                 className="input"
               />
+              <p className="mt-1 text-xs text-gallery-500">
+                Leave blank to use the automatic title, localised to the book’s language
+                (for example, “Bookmark Digest — December 13, 2026”).
+              </p>
             </div>
 
             {/* Select All Button */}

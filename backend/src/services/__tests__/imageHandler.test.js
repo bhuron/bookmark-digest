@@ -328,6 +328,9 @@ describe('ImageHandler', () => {
       const html = '<img src="/test.jpg" alt="Test">';
       const baseUrl = 'https://example.com/article';
       const articleTitle = 'Test Article';
+      const jpeg = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: '#ffffff' }
+      }).jpeg().toBuffer();
 
       // Create a mock fetch response
       global.fetch = jest.fn(() =>
@@ -336,11 +339,11 @@ describe('ImageHandler', () => {
           headers: {
             get: (header) => {
               if (header === 'content-type') return 'image/jpeg';
-              if (header === 'content-length') return '1000';
+              if (header === 'content-length') return String(jpeg.length);
               return null;
             }
           },
-          arrayBuffer: () => Promise.resolve(new ArrayBuffer(1000))
+          arrayBuffer: () => Promise.resolve(jpeg)
         })
       );
 
@@ -477,17 +480,21 @@ describe('ImageHandler', () => {
     });
 
     it('should isolate two articles that share the same title', async () => {
+      const jpeg = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: '#ffffff' }
+      }).jpeg().toBuffer();
+
       global.fetch = jest.fn(() =>
         Promise.resolve({
           ok: true,
           headers: {
             get: (header) => {
               if (header === 'content-type') return 'image/jpeg';
-              if (header === 'content-length') return '1000';
+              if (header === 'content-length') return String(jpeg.length);
               return null;
             }
           },
-          arrayBuffer: () => Promise.resolve(new ArrayBuffer(1000))
+          arrayBuffer: () => Promise.resolve(jpeg)
         })
       );
 
@@ -562,9 +569,9 @@ describe('ImageHandler', () => {
       }
     });
 
-    it('should claim AVIF support exactly when sharp can decode it', () => {
-      expect(imageHandler.supportedFormats.includes('image/avif'))
-        .toBe(imageHandler.canDecodeAvif);
+    it('should not advertise AVIF, which this build cannot reliably decode', () => {
+      expect(imageHandler.supportedFormats).not.toContain('image/avif');
+      expect(imageHandler.acceptHeader).not.toContain('image/avif');
     });
 
     it('should re-encode a WebP as a real JPEG named .jpg', async () => {
@@ -605,6 +612,14 @@ describe('ImageHandler', () => {
 
       const saved = await readSaved(result.images[0].localPath);
       expect(saved.meta.format).toBe('jpeg');
+    });
+
+    it('should skip a payload that is unreadable even when the server says image/jpeg', async () => {
+      global.fetch = jest.fn(() => Promise.resolve(fakeResponse('image/jpeg', Buffer.from('not-an-image'))));
+
+      const result = await imageHandler.downloadAndReplaceImages(html, url, 'Bad Image');
+
+      expect(result.images).toHaveLength(0);
     });
 
     it('should skip the image when the retry is unreadable too', async () => {

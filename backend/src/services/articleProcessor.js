@@ -8,6 +8,8 @@ import { fileURLToPath } from 'url';
 import { getConnection } from '../database/index.js';
 import imageHandler from './imageHandler.js';
 import logger from '../utils/logger.js';
+import { cleanByline, extractPublishedDate } from '../utils/byline.js';
+import { dedupeRepeatedBlocks } from '../utils/contentDedupe.js';
 import { staticImageForEmbed } from '../utils/embedImage.js';
 import { getConfig } from '../config.js';
 
@@ -125,14 +127,19 @@ class ArticleProcessor {
     // after Readability is an extraction problem, missing after sanitising is ours
     this._logGraphicsCensus(url, dom.window.document, rawCensus, article.content, sanitizedContent);
 
+    // Some publishers ship the visible article body and a second, hidden copy.
+    // Keeping both doubles the text and downloads every image twice; drop the
+    // repeated trailing copy before the image pipeline sees it.
+    const dedupedContent = dedupeRepeatedBlocks(sanitizedContent);
+
     // Download and process images if enabled
-    let processedHtml = sanitizedContent;
+    let processedHtml = dedupedContent;
     let imageData = [];
 
     if (options.preserveImages) {
       try {
         const result = await imageHandler.downloadAndReplaceImages(
-          sanitizedContent,
+          dedupedContent,
           url,
           article.title
         );
@@ -156,6 +163,16 @@ class ArticleProcessor {
     const wordCount = (article.textContent || '').split(/\s+/).filter(w => w.length > 0).length;
     const readingTime = Math.max(1, Math.ceil(wordCount / 200));
 
+    // Readability's byline can contain the dateline, publish date, comment
+    // count and toolbar labels in one string; keep the author and salvage the
+    // date when the publication metadata did not provide one.
+    const byline = cleanByline(article.byline);
+    const bylineDate = extractPublishedDate(article.byline);
+    const declaredDate = article.publishedTime ? new Date(article.publishedTime) : null;
+    const publishedAt = declaredDate && !Number.isNaN(declaredDate.getTime())
+      ? declaredDate
+      : bylineDate;
+
     return {
       success: true,
       url,
@@ -164,9 +181,9 @@ class ArticleProcessor {
       contentHtml: processedHtml,
       contentText: article.textContent || '',
       excerpt: article.excerpt || '',
-      author: article.byline || null,
+      author: byline || null,
       siteName: article.siteName || null,
-      publishedAt: article.publishedTime ? new Date(article.publishedTime) : null,
+      publishedAt,
       wordCount,
       readingTimeMinutes: readingTime,
       language: article.lang || 'en',

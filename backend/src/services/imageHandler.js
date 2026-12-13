@@ -16,14 +16,12 @@ class ImageHandler {
     this.imageQuality = parseInt(getConfig('IMAGE_QUALITY', 85));
     this.baseImagesDir = path.join(__dirname, '../../images');
 
-    // Formats this build can decode and re-encode to JPEG, in preference order:
-    // the pipeline re-encodes to JPEG whatever arrives, so taking the smallest
-    // source a server offers costs nothing extra. AVIF decoding is a build-time
-    // option of sharp, so it is only claimed where it is really available.
-    this.canDecodeAvif = Boolean(sharp.format.heif?.input?.buffer);
-
+    // Formats this build can decode and re-encode to JPEG, in preference order.
+    // AVIF is deliberately not requested: sharp can expose the HEIF container
+    // while still failing on some AV1 bitstreams (notably 10-bit AVIF), which
+    // used to leave AVIF bytes in a file named .jpg. JPEG/PNG are the formats
+    // every EPUB reader can display; WebP/GIF are converted to JPEG below.
     this.supportedFormats = [
-      ...(this.canDecodeAvif ? ['image/avif'] : []),
       'image/webp',
       'image/jpeg',
       'image/png',
@@ -336,11 +334,24 @@ class ImageHandler {
       buffer = await this._convertToJPEG(Buffer.from(buffer));
     }
 
-    // Optimize image
-    const optimizedBuffer = await this._optimizeImage(Buffer.from(buffer));
+    // Optimize image, preserving PNG so the bytes agree with the extension
+    const isPng = contentType.includes('png');
+    const optimizedBuffer = await this._optimizeImage(Buffer.from(buffer), isPng);
 
-    // Determine file extension
-    const ext = contentType.includes('png') ? 'png' : 'jpg';
+    // Never write bytes a reader cannot decode under a .jpg/.png name: a CDN
+    // can answer with AVIF (or junk) even when it labelled the response JPEG.
+    let optimizedFormat;
+    try {
+      optimizedFormat = (await sharp(optimizedBuffer).metadata()).format;
+    } catch {
+      optimizedFormat = null;
+    }
+    if (optimizedFormat !== 'jpeg' && optimizedFormat !== 'png') {
+      throw new Error(`Unsupported image payload: ${optimizedFormat || 'unknown'}`);
+    }
+
+    // Determine file extension from the bytes that were actually written
+    const ext = optimizedFormat === 'png' ? 'png' : 'jpg';
     const filename = `image-${index}-${Date.now()}.${ext}`;
     const localPath = path.join(articleDir, filename);
 
@@ -359,6 +370,7 @@ class ImageHandler {
   async _convertToJPEG(buffer) {
     try {
       return await sharp(buffer)
+        .rotate()
         .jpeg({ quality: this.imageQuality })
         .toBuffer();
     } catch (error) {
@@ -370,13 +382,22 @@ class ImageHandler {
   /**
    * Optimize image for EPUB
    */
-  async _optimizeImage(buffer) {
+  async _optimizeImage(buffer, isPng = false) {
     try {
-      return await sharp(buffer)
+      const pipeline = sharp(buffer)
+        .rotate()
         .resize({
-          maxWidth: 1200,
+          width: 1200,
           withoutEnlargement: true
-        })
+        });
+
+      if (isPng) {
+        return await pipeline
+          .png({ compressionLevel: 9 })
+          .toBuffer();
+      }
+
+      return await pipeline
         .jpeg({
           quality: this.imageQuality,
           progressive: false

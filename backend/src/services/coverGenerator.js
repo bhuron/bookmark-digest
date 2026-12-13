@@ -1,21 +1,24 @@
 import sharp from 'sharp';
 import path from 'path';
 import fs from 'fs/promises';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 import { getConfig } from '../config.js';
 import logger from '../utils/logger.js';
 
-
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Cover Image Generator
- * Creates professional EPUB cover images with background image and text overlay
+ * Creates EPUB cover images with the configured artwork and a typographic overlay.
  */
 class CoverGenerator {
   constructor() {
-    // The news-1.png is in the repository root, not the backend directory
-    this.defaultCoverPath = path.join(process.cwd(), '..', 'news-1.png');
-    this.outputDir = getConfig('EPUB_EXPORT_DIR', './epub-exports');
+    // The artwork lives in the repository root, next to backend/
+    this.defaultCoverPath = path.join(__dirname, '../../../news-1.png');
+    this.outputDir = path.resolve(getConfig('EPUB_EXPORT_DIR', './epub-exports'));
+    this.fontsDir = path.join(__dirname, '../../assets/fonts/literata');
+    this.targetWidth = 1600;
   }
 
   /**
@@ -23,55 +26,56 @@ class CoverGenerator {
    * @param {string} title - EPUB title
    * @param {number} articleCount - Number of articles
    * @param {string} author - Author name
-   * @param {string} customImagePath - Path to custom background image
+   * @param {string|null} customImagePath - Path to custom background image
+   * @param {object} options - { language, labels, date }
    * @returns {Promise<string>} Path to generated cover image
    */
-  async generateCover(title, articleCount, author = 'Bookmark Digest', customImagePath = null) {
+  async generateCover(title, articleCount, author = 'Bookmark Digest', customImagePath = null, options = {}) {
     const timestamp = Date.now();
-    const coverPath = path.join(this.outputDir, `cover-${timestamp}.png`);
+    const coverPath = path.join(this.outputDir, `cover-${timestamp}.jpg`);
+    const backgroundPath = customImagePath || this.defaultCoverPath;
 
     try {
-      // Use custom image or default news-1.png
-      const backgroundPath = customImagePath || this.defaultCoverPath;
+      await fs.mkdir(this.outputDir, { recursive: true });
 
-      // Check if background image exists
-      try {
-        await fs.access(backgroundPath);
-      } catch {
-        logger.warn('Background image not found, using default gradient', { path: backgroundPath });
-      }
+      const metadata = await sharp(backgroundPath).metadata();
+      const sourceWidth = metadata.width || 1200;
+      const sourceHeight = metadata.height || 1600;
+      const width = this.targetWidth;
+      const height = Math.min(
+        Math.max(Math.round(width * sourceHeight / sourceWidth), 1600),
+        3200
+      );
 
-      // Get dimensions of background image
-      let bgWidth, bgHeight;
-      try {
-        const metadata = await sharp(backgroundPath).metadata();
-        bgWidth = metadata.width || 1200;
-        bgHeight = metadata.height || 1600;
-      } catch {
-        // Default to EPUB cover dimensions
-        bgWidth = 1200;
-        bgHeight = 1600;
-      }
+      const svg = this._createSvgOverlay(
+        title,
+        articleCount,
+        author,
+        width,
+        height,
+        options
+      );
 
-      // Create SVG overlay with text
-      const svg = this._createSvgOverlay(title, articleCount, author, bgWidth, bgHeight);
+      await sharp(backgroundPath)
+        .rotate()
+        .resize({
+          width,
+          height,
+          fit: 'cover',
+          position: 'centre',
+          kernel: 'lanczos3'
+        })
+        .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+        .jpeg({ quality: 88, progressive: true, mozjpeg: true })
+        .toFile(coverPath);
 
-      // Composite: background image + SVG text overlay
-      const coverImage = sharp(backgroundPath)
-        .resize(bgWidth, bgHeight, { fit: 'cover', position: 'center' })
-        .composite([
-          {
-            input: Buffer.from(svg),
-            top: 0,
-            left: 0,
-  }
-
-
-        ]);
-
-      await coverImage.toFile(coverPath);
-
-      logger.info('Cover image generated', { path: coverPath, title, articleCount });
+      logger.info('Cover image generated', {
+        path: coverPath,
+        title,
+        articleCount,
+        width,
+        height
+      });
       return coverPath;
     } catch (error) {
       logger.error('Failed to generate cover image', { error: error.message });
@@ -80,125 +84,189 @@ class CoverGenerator {
   }
 
   /**
-   * Create SVG overlay with text
-   * @private
+   * Create the SVG overlay with the cover typography
    */
-  _createSvgOverlay(title, articleCount, author, width, height) {
-    // Truncate title if too long
-    const displayTitle = this._truncateText(title, 50);
-    const date = new Date().toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
+  _createSvgOverlay(title, articleCount, author, width, height, options = {}) {
+    const language = options.language || 'en';
+    const labels = options.labels || {
+      articles: n => `${n} article${n === 1 ? '' : 's'}`
+    };
+    const date = options.date instanceof Date ? options.date : new Date();
 
-    // SVG dimensions and padding
-    const padding = 80;
-    const contentWidth = width - (padding * 2);
+    const dateText = this._formatDate(date, language);
+    const countText = String(labels.articles(articleCount)).toUpperCase();
+    const padding = Math.round(width * 0.07);
+    const contentWidth = width - padding * 2;
+
+    const displayTitle = this._truncateText(title, 95);
+    const titleLength = displayTitle.length;
+    let titleSize = Math.round(width * 0.072);
+    if (titleLength > 26) titleSize = Math.round(width * 0.064);
+    if (titleLength > 42) titleSize = Math.round(width * 0.056);
+    if (titleLength > 58) titleSize = Math.round(width * 0.050);
+    if (titleLength > 72) titleSize = Math.round(width * 0.045);
+
+    const maxWidth = contentWidth * 0.96;
+    let lines = this._wrapToWidth(displayTitle, titleSize, maxWidth);
+
+    // Cyrillic and accented capitals are wider than a character count implies;
+    // shrink the title until every line is estimated to fit the cover.
+    let guard = 0;
+    while (lines.some(line => this._estimateWidth(line, titleSize) > maxWidth)
+      && titleSize > 56
+      && guard < 24) {
+      titleSize -= 2;
+      guard += 1;
+      lines = this._wrapToWidth(displayTitle, titleSize, maxWidth);
+    }
+
+    // A single very long word can still exceed the line; clip it with an ellipsis.
+    lines = lines.map(line => this._truncateToWidth(line, titleSize, maxWidth));
+
+    if (lines.length > 3) {
+      lines = lines.slice(0, 3);
+      const last = lines[2].replace(/…$/, '');
+      lines[2] = this._truncateToWidth(`${last}…`, titleSize, maxWidth);
+    }
+
+    const lineHeight = Math.round(titleSize * 1.16);
+    const titleTop = Math.round(height * 0.45);
+    const ruleY = titleTop + lines.length * lineHeight + Math.round(titleSize * 0.45);
+
+    const titleSpans = lines.map((line, index) => (
+      index === 0
+        ? `<tspan x="${padding}">${this._escapeXml(line)}</tspan>`
+        : `<tspan x="${padding}" dy="${lineHeight}">${this._escapeXml(line)}</tspan>`
+    )).join('');
+
+    const badgeFont = Math.round(width * 0.016);
+    const badgeHeight = Math.round(width * 0.042);
+    const badgeWidth = Math.max(
+      Math.round(width * 0.12),
+      Math.round(countText.length * badgeFont * 0.62) + 56
+    );
+    const badgeX = width - padding - badgeWidth;
+    const badgeY = padding;
+
+    const authorText = this._truncateText(author, 42);
+    const authorY = height - padding - Math.round(width * 0.032);
+    const imprintY = height - padding;
+    const accentY = imprintY + Math.round(width * 0.018);
 
     return `
       <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <linearGradient id="overlay" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" style="stop-color:rgba(15, 23, 42, 0.75);stop-opacity:1" />
-            <stop offset="100%" style="stop-color:rgba(15, 23, 42, 0.85);stop-opacity:1" />
+            <stop offset="0%" stop-color="#0f172a" stop-opacity="0.72"/>
+            <stop offset="55%" stop-color="#0f172a" stop-opacity="0.64"/>
+            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.88"/>
           </linearGradient>
-          <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="rgba(0, 0, 0, 0.5)"/>
-          </filter>
+          <linearGradient id="text-shade" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#0f172a" stop-opacity="0.38"/>
+            <stop offset="70%" stop-color="#0f172a" stop-opacity="0"/>
+          </linearGradient>
+          <style>
+            ${this._fontFaces()}
+          </style>
         </defs>
 
-        <!-- Dark overlay for text readability -->
         <rect width="100%" height="100%" fill="url(#overlay)"/>
+        <rect width="100%" height="100%" fill="url(#text-shade)"/>
 
-        <!-- Content container -->
-        <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Georgia, serif">
-          <!-- Top section: Date and article count badge -->
-          <text x="${padding}" y="${padding + 40}"
-                font-size="20"
-                fill="#94a3b8"
+        <g font-family="Literata Cover, 'DejaVu Serif', Georgia, serif" style="font-variation-settings: 'opsz' 16, 'wght' 400">
+          <text x="${padding}" y="${padding + Math.round(width * 0.022)}"
+                font-size="${Math.round(width * 0.016)}"
                 font-weight="400"
-                letter-spacing="1">
-            ${this._escapeXml(date)}
+                fill="#f0eadf"
+                letter-spacing="1.5">
+            ${this._escapeXml(dateText)}
           </text>
 
-          <!-- Article count badge -->
-          <g transform="translate(${width - padding - 150}, ${padding + 10})">
-            <rect width="150" height="50" rx="25" fill="rgba(20, 184, 166, 0.9)" filter="url(#shadow)"/>
-            <text x="75" y="32"
-                  font-size="18"
-                  fill="#ffffff"
-                  font-weight="600"
-                  text-anchor="middle"
-                  letter-spacing="0.5">
-              ${articleCount} ${articleCount === 1 ? 'ARTICLE' : 'ARTICLES'}
-            </text>
-          </g>
-
-          <!-- Center section: Title -->
-          <g transform="translate(${padding}, ${height * 0.45})">
-
-            <!-- Main title -->
-            <text x="0" y="0"
-                  font-size="56"
-                  fill="#f1f5f9"
+          <g transform="translate(${badgeX}, ${badgeY})">
+            <rect width="${badgeWidth}" height="${badgeHeight}" rx="${badgeHeight / 2}"
+                  fill="#c9a86a"/>
+            <text x="${badgeWidth / 2}" y="${badgeHeight / 2 + badgeFont * 0.35}"
+                  font-size="${badgeFont}"
                   font-weight="700"
-                  letter-spacing="-0.5">
-              ${this._generateTitleSvg(displayTitle)}
+                  style="font-variation-settings: 'opsz' 24, 'wght' 700"
+                  fill="#1b2430"
+                  text-anchor="middle"
+                  letter-spacing="0.8">
+              ${this._escapeXml(countText)}
             </text>
-
-            <!-- Decorative line below title -->
-            <line x1="0" y1="100" x2="${contentWidth}" y2="100"
-                  stroke="#334155"
-                  stroke-width="1"
-                  stroke-dasharray="4 4"/>
           </g>
 
-          <!-- Bottom section: Author and branding -->
-          <g transform="translate(${padding}, ${height - padding - 20})">
-            <text x="0" y="0"
-                  font-size="22"
-                  fill="#cbd5e1"
-                  font-weight="400">
-              ${this._escapeXml(author)}
-            </text>
+          <text x="${padding}" y="${titleTop}"
+                font-family="Literata Cover, 'DejaVu Serif', Georgia, serif" style="font-variation-settings: 'opsz' 72, 'wght' 700"
+                font-size="${titleSize}"
+                font-weight="700"
+                fill="#faf6ec"
+                letter-spacing="-0.5">
+            ${titleSpans}
+          </text>
 
-            <text x="0" y="35"
-                  font-size="16"
-                  fill="#64748b"
-                  font-weight="400"
-                  letter-spacing="2">
-              BOOKMARK DIGEST
-            </text>
+          <line x1="${padding}" y1="${ruleY}" x2="${width - padding}" y2="${ruleY}"
+                stroke="#c9a86a" stroke-width="1.5" stroke-dasharray="6 6" opacity="0.8"/>
 
-            <!-- Small accent line -->
-            <line x1="0" y1="55" x2="60" y2="55"
-                  stroke="#14b8a6"
-                  stroke-width="2"
-                  stroke-linecap="round"/>
-          </g>
+          <text x="${padding}" y="${authorY}"
+                font-size="${Math.round(width * 0.02)}"
+                font-weight="400"
+                fill="#f0eadf">
+            ${this._escapeXml(authorText)}
+          </text>
+
+          <text x="${padding}" y="${imprintY}"
+                font-size="${Math.round(width * 0.0135)}"
+                font-weight="700"
+                fill="#cbc4b6"
+                letter-spacing="4">
+            BOOKMARK DIGEST
+          </text>
+
+          <line x1="${padding}" y1="${accentY}" x2="${padding + Math.round(width * 0.06)}" y2="${accentY}"
+                stroke="#c9a86a" stroke-width="3" stroke-linecap="round"/>
         </g>
       </svg>
     `.trim();
   }
 
+  _fontFaces() {
+    const variable = pathToFileURL(path.join(this.fontsDir, 'Literata-Variable.ttf')).href;
+
+    return `
+      @font-face {
+        font-family: "Literata Cover";
+        font-style: normal;
+        font-weight: 400;
+        src: url("${variable}") format("truetype");
+      }
+    `.replace(/&/g, '&amp;');
+  }
+
+  _formatDate(date, language) {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat(language || 'en', { dateStyle: 'long' }).format(date);
+    } catch {
+      return date.toISOString().slice(0, 10);
+    }
+  }
+
   /**
    * Truncate text to max length
-   * @private
    */
   _truncateText(text, maxLength) {
-    if (!text) return '';
-    if (text.length <= maxLength) return text;
-    return text.substring(0, maxLength - 3) + '...';
+    const value = String(text || '');
+    if (value.length <= maxLength) return value;
+    return `${value.substring(0, maxLength - 1).trimEnd()}…`;
   }
 
   /**
    * Escape special XML characters
-   * @private
    */
   _escapeXml(text) {
     if (!text) return '';
-    return text
+    return String(text)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -207,48 +275,52 @@ class CoverGenerator {
   }
 
   /**
-   * Word wrap text for display
-   * @private
+   * Approximate the rendered width of a string in Literata. A little
+   * conservative, which keeps long Cyrillic or accented titles inside the cover.
    */
-  _wordWrap(text, maxLength) {
-    const words = text.split(' ');
+  _estimateWidth(text, fontSize) {
+    let units = 0;
+    for (const character of String(text || '')) {
+      if (character === ' ') units += 0.27;
+      else if ('—–'.includes(character)) units += 0.6;
+      else if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(character)) units += 1;
+      else if (/\p{Script=Arabic}|\p{Script=Hebrew}|\p{Script=Devanagari}/u.test(character)) units += 0.6;
+      else if (/\p{Lu}/u.test(character)) units += 0.72;
+      else if (/\p{Ll}/u.test(character)) units += 0.58;
+      else if (/\p{Nd}/u.test(character)) units += 0.58;
+      else if (character.codePointAt(0) > 0x7f) units += 0.6;
+      else units += 0.34;
+    }
+    return units * fontSize;
+  }
+
+  _wrapToWidth(text, fontSize, maxWidth) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
     const lines = [];
-    let currentLine = [];
+    let line = '';
 
     for (const word of words) {
-      const testLine = [...currentLine, word].join(' ');
-      if (testLine.length <= maxLength || currentLine.length === 0) {
-        currentLine.push(word);
+      const candidate = line ? `${line} ${word}` : word;
+      if (!line || this._estimateWidth(candidate, fontSize) <= maxWidth) {
+        line = candidate;
       } else {
-        lines.push(currentLine.join(' '));
-        currentLine = [word];
+        lines.push(line);
+        line = word;
       }
     }
 
-    if (currentLine.length > 0) {
-      lines.push(currentLine.join(' '));
-    }
-
-    // Limit to 3 lines max
-    return lines.slice(0, 3);
+    if (line) lines.push(line);
+    return lines;
   }
-  _generateTitleSvg(title) {
-    const lines = this._wordWrap(title, 25);
-    if (lines.length === 0) return '';
-    
-    const escapedLines = lines.map(line => this._escapeXml(line));
-    
-    if (escapedLines.length === 1) {
-      return `<tspan x="0">${escapedLines[0]}</tspan>`;
+
+  _truncateToWidth(text, fontSize, maxWidth) {
+    let value = String(text || '');
+    if (this._estimateWidth(value, fontSize) <= maxWidth) return value;
+
+    while (value.length > 1 && this._estimateWidth(value, fontSize) > maxWidth) {
+      value = value.slice(0, -1);
     }
-    
-    // First line without dy, subsequent lines with dy="70"
-    const tspans = [];
-    tspans.push(`<tspan x="0">${escapedLines[0]}</tspan>`);
-    for (let i = 1; i < escapedLines.length; i++) {
-      tspans.push(`<tspan x="0" dy="70">${escapedLines[i]}</tspan>`);
-    }
-    return tspans.join('');
+    return `${value.trimEnd()}…`;
   }
 }
 

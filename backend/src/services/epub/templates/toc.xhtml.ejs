@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="<%= primaryLanguage || lang || 'en' %>" lang="<%= primaryLanguage || lang || 'en' %>" dir="<%= bookDirection || 'ltr' %>">
+<head>
+    <title><%= tocTitle %></title>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" type="text/css" href="style.css" />
+</head>
+<body>
+    <section class="toc">
+        <h1 class="toc-title"><%= tocTitle %></h1>
+        <nav id="toc" epub:type="toc" role="doc-toc">
+            <ol>
+                <% content.forEach(function (item) { %>
+                <% if (!item.excludeFromToc && !item.isCover) { %>
+                <li><a href="<%= item.href %>"><%= item.title %></a></li>
+                <% } %>
+                <% }); %>
+            </ol>
+        </nav>
+    </section>
+    <nav epub:type="landmarks" hidden="hidden">
+        <h2><%= labels.landmarks %></h2>
+        <ol>
+            <% if (cover) { %>
+            <li><a epub:type="cover" href="cover.xhtml"><%= labels.cover %></a></li>
+            <% } %>
+            <% if (showToC) { %>
+            <li><a epub:type="toc" href="#toc"><%= labels.contents %></a></li>
+            <% } %>
+            <li><a epub:type="bodymatter" href="<%= startOfContentHref %>"><%= labels.startOfContent %></a></li>
+        </ol>
+    </nav>
+</body>
+</html>
