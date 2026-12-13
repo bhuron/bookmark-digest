@@ -15,6 +15,15 @@ const MIGRATIONS_DIR = path.join(__dirname, '../../migrations');
  */
 function getMigrationDb() {
   const dbPath = getConfig('DB_PATH', './data/bookmark-digest.db');
+  const dataDir = path.dirname(dbPath);
+
+  // On a clean checkout ./data does not exist yet. getConnection() creates it,
+  // but migrations open their own connection first, so create it here too.
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    logger.info('Created data directory', { path: dataDir });
+  }
+
   return new Database(dbPath);
 }
 

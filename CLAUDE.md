@@ -450,7 +450,7 @@ matching), with the scope maths in `utils/selection.js`.
 - Currently pure unit tests under `src/utils/`; React Testing Library is not installed, so there are no component tests yet
 
 ### Test Status
-- Backend: 14 Jest suites (routes, services, database, config, utils, integration)
+- Backend: 15 Jest suites (routes, services, database, config, utils, integration)
 - Frontend: pure unit tests for `utils/selection.js`, `utils/articleFilters.js` and `utils/apiKey.js`; no component tests yet
 - CI (`.github/workflows/ci.yml`) runs lint + tests on every push and pull request
 
